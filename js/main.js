@@ -14,6 +14,7 @@ import { synthesize } from './synthesize.js';
 const state = {
   file: null,
   img: null,
+  previewUrl: null,
   stage1: null,
   vlmResult: null,
   taggerResult: null,
@@ -42,6 +43,9 @@ const targetSel = $('target-model');
 const finalPrompt = $('final-prompt');
 const promptMeta = $('prompt-meta');
 const copyBtn = $('copy-btn');
+const copyLabel = $('copy-label');
+const exportJsonBtn = $('export-json-btn');
+const clearBtn = $('clear-btn');
 const regenBtn = $('regenerate-btn');
 const optIso = $('opt-isolated');
 const optKnol = $('opt-knolling');
@@ -67,11 +71,14 @@ const onboardingOpen = $('onboarding-open');
 const heroEl = $('hero');
 const stage1Time = $('stage1-time');
 
-// Init settings UI
+// Init settings UI & saved target options
 providerSel.value = state.settings.provider || 'none';
 apiKeyInput.value = state.settings.apiKey || '';
 modelInput.value = state.settings.model || '';
 optLocal.checked = !!state.settings.useLocal;
+if (state.settings.targetModel) targetSel.value = state.settings.targetModel;
+if (state.settings.optKnol) optKnol.checked = true;
+if (state.settings.optType) optType.checked = true;
 updateProviderPill();
 maybeShowOnboarding();
 
@@ -84,6 +91,7 @@ window.addEventListener('keydown', e => { if (e.key === 'Escape' && !settingsMod
 
 settingsSave.addEventListener('click', () => {
   state.settings = {
+    ...state.settings,
     provider: providerSel.value,
     apiKey: apiKeyInput.value.trim(),
     model: modelInput.value.trim(),
@@ -154,12 +162,54 @@ window.addEventListener('paste', e => {
 extractBtn.addEventListener('click', () => runExtraction());
 regenBtn.addEventListener('click', () => renderPrompt());
 copyBtn.addEventListener('click', async () => {
-  await navigator.clipboard.writeText(finalPrompt.value);
-  copyBtn.textContent = 'Copied ✓';
-  setTimeout(() => copyBtn.textContent = 'Copy', 1200);
+  if (!finalPrompt.value) return;
+  try {
+    await navigator.clipboard.writeText(finalPrompt.value);
+  } catch {
+    finalPrompt.select();
+    document.execCommand('copy');
+  }
+  if (copyLabel) copyLabel.textContent = 'Copied ✓';
+  setTimeout(() => { if (copyLabel) copyLabel.textContent = 'Copy'; }, 1200);
 });
-targetSel.addEventListener('change', () => renderPrompt());
-[optIso, optKnol, optType, optVec].forEach(el => el.addEventListener('change', () => renderPrompt()));
+exportJsonBtn?.addEventListener('click', () => {
+  if (!state.schema) { setStatus('Extract a prompt first to export schema JSON.'); return; }
+  const blob = new Blob([JSON.stringify(state.schema, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'imex-schema.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+clearBtn?.addEventListener('click', () => {
+  if (state.previewUrl) { URL.revokeObjectURL(state.previewUrl); state.previewUrl = null; }
+  state.file = null; state.img = null; state.stage1 = null;
+  state.vlmResult = null; state.taggerResult = null; state.schema = null;
+  preview.src = ''; preview.classList.add('hidden');
+  dropzoneEmpty.classList.remove('hidden');
+  clearBtn.classList.add('hidden');
+  fileInput.value = '';
+  extractBtn.disabled = true;
+  if (stage1Time) stage1Time.textContent = '';
+  $('m-ar').textContent = '—'; $('m-vector').textContent = '—';
+  $('m-bg').textContent = '—'; $('m-edge').textContent = '—';
+  $('palette').innerHTML = ''; $('exif').textContent = '—';
+  resetSchemaUI();
+  finalPrompt.value = ''; promptMeta.textContent = '';
+  setStatus('');
+});
+targetSel.addEventListener('change', () => {
+  state.settings.targetModel = targetSel.value;
+  saveSettings(state.settings);
+  renderPrompt();
+});
+[optIso, optKnol, optType, optVec].forEach(el => el.addEventListener('change', () => {
+  state.settings.optKnol = optKnol.checked;
+  state.settings.optType = optType.checked;
+  saveSettings(state.settings);
+  renderPrompt();
+}));
 
 // ---------- Pipeline ----------
 async function handleFile(file) {
@@ -177,11 +227,13 @@ async function handleFile(file) {
   setStatus('Analyzing pixels…');
   const t0 = performance.now();
 
-  // Show preview
-  const url = URL.createObjectURL(file);
-  preview.src = url;
+  // Show preview (revoke previous ObjectURL to prevent memory leaks)
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state.previewUrl = URL.createObjectURL(file);
+  preview.src = state.previewUrl;
   preview.classList.remove('hidden');
   dropzoneEmpty.classList.add('hidden');
+  clearBtn?.classList.remove('hidden');
 
   // Stage 1
   const loaded = await loadImage(file);
